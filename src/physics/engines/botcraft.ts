@@ -25,7 +25,7 @@ type CheapEffectNames = keyof ReturnType<typeof getStatusEffectNamesForVersion>;
 type CheapEnchantmentNames = keyof ReturnType<typeof getEnchantmentNamesForVersion>;
 
 type Heading = { forward: number; strafe: number };
-type World = { getBlock: world.WorldSync["getBlock"]};
+type World = { getBlock: world.WorldSync["getBlock"]; getBlockStateId?: (pos: Vec3) => number | undefined | null };
 
 const COLLISION_EPSILON = 1e-7;
 
@@ -147,12 +147,34 @@ export class BotcraftPhysics implements IPhysics {
     pos.z = bb.minZ + halfWidth;
   }
 
+  /**
+   * Collision shapes per block state id. Shapes only depend on the state, while `world.getBlock` builds a whole block (properties,
+   * light, biome, block entity) for every cell of every simulated tick: that was most of the physics time on phones.
+   */
+  private readonly shapesByStateId = new Map<number, number[][]>();
+
   getSurroundingBBs(queryBB: AABB, world: World, underlying = true): AABB[] {
     const surroundingBBs = [];
     const cursor = new Vec3(0, 0, 0);
+    const getStateId = world.getBlockStateId;
     for (cursor.y = Math.floor(queryBB.minY) - Number(underlying); cursor.y <= Math.floor(queryBB.maxY); ++cursor.y) {
       for (cursor.z = Math.floor(queryBB.minZ); cursor.z <= Math.floor(queryBB.maxZ); ++cursor.z) {
         for (cursor.x = Math.floor(queryBB.minX); cursor.x <= Math.floor(queryBB.maxX); ++cursor.x) {
+          if (getStateId) {
+            const stateId = getStateId.call(world, cursor);
+            if (stateId == null) continue;
+            let shapes = this.shapesByStateId.get(stateId);
+            if (shapes === undefined) {
+              const block = world.getBlock(cursor) as Block | null;
+              if (block == null) continue;
+              shapes = block.shapes;
+              this.shapesByStateId.set(stateId, shapes);
+            }
+            for (const shape of shapes) {
+              surroundingBBs.push(new AABB(shape[0] + cursor.x, shape[1] + cursor.y, shape[2] + cursor.z, shape[3] + cursor.x, shape[4] + cursor.y, shape[5] + cursor.z));
+            }
+            continue;
+          }
           const block = world.getBlock(cursor) as Block | null;
           if (block != null) {
             const blockPos = block.position;
